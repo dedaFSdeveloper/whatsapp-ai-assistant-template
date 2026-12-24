@@ -4,7 +4,7 @@ import { loadBusiness } from "./business/business.js";
 import { loadEnv } from "./config.js";
 import { ConversationService } from "./core/conversation.js";
 import { Debouncer } from "./core/debouncer.js";
-import { MessageDeduper } from "./core/dedupe.js";
+import { MessageDeduper, RedisMessageDeduper, type Deduper } from "./core/dedupe.js";
 import { NoopEventSink, WebhookEventSink } from "./core/events.js";
 import { AnthropicAdapter } from "./llm/anthropic.js";
 import { FallbackChain } from "./llm/fallback.js";
@@ -45,12 +45,15 @@ function buildLLM(): LLMAdapter {
 
 let redis: Redis | undefined;
 let store: ConversationStore;
+let deduper: Deduper;
 if (env.REDIS_URL) {
   redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2 });
   store = new RedisConversationStore(redis, env.CONVERSATION_TTL_SECONDS);
+  deduper = new RedisMessageDeduper(redis, env.DEDUPE_TTL_SECONDS);
 } else {
   logger.warn("REDIS_URL not set: using in-memory store (state is lost on restart)");
   store = new InMemoryConversationStore();
+  deduper = new MessageDeduper(env.DEDUPE_TTL_SECONDS * 1000);
 }
 
 let sender: MessageSender;
@@ -94,7 +97,7 @@ const app = createApp({
   verifyToken: env.WHATSAPP_VERIFY_TOKEN,
   appSecret: env.WHATSAPP_APP_SECRET,
   adminToken: env.ADMIN_TOKEN,
-  deduper: new MessageDeduper(env.DEDUPE_TTL_SECONDS * 1000),
+  deduper,
   debouncer,
   conversations,
   store,

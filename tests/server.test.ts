@@ -3,7 +3,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationService } from "../src/core/conversation.js";
 import { Debouncer } from "../src/core/debouncer.js";
-import { MessageDeduper } from "../src/core/dedupe.js";
+import { MessageDeduper, type Deduper } from "../src/core/dedupe.js";
 import { NoopEventSink } from "../src/core/events.js";
 import { createApp } from "../src/server.js";
 import { InMemoryConversationStore } from "../src/store/memory.js";
@@ -13,7 +13,7 @@ import { business, FakeLLM, silentLogger, turn, webhookPayload } from "./helpers
 const SECRET = "test-app-secret";
 const sign = (body: string) => `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`;
 
-function setup(options: { appSecret?: string; adminToken?: string } = {}) {
+function setup(options: { appSecret?: string; adminToken?: string; deduper?: Deduper } = {}) {
   const store = new InMemoryConversationStore();
   const sender = new DryRunSender();
   const llm = new FakeLLM([turn({ reply: "Hello from the clinic" })]);
@@ -82,6 +82,18 @@ describe("HTTP server", () => {
     await vi.advanceTimersByTimeAsync(3_500);
     await vi.waitFor(() => expect(sender.sent).toHaveLength(1));
     expect(llm.calls[0]?.history).toEqual([{ role: "user", content: "hi\nare you open today?" }]);
+  });
+
+  it("still answers when the dedupe store is down", async () => {
+    const deduper: Deduper = { isFirstSeen: () => Promise.reject(new Error("redis down")) };
+    const { app, sender } = setup({ deduper });
+    const res = await request(app)
+      .post("/webhook")
+      .send(webhookPayload([{ id: "wamid.D", from: "5491100000000", text: "hi" }]));
+    expect(res.status).toBe(200);
+
+    await vi.advanceTimersByTimeAsync(3_500);
+    await vi.waitFor(() => expect(sender.sent).toHaveLength(1));
   });
 
   it("ignores status updates", async () => {

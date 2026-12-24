@@ -13,7 +13,7 @@ The design comes from running a real WhatsApp assistant in production (100+ mess
 ## What it does
 
 - **Webhook for the WhatsApp Cloud API**: verification handshake, `X-Hub-Signature-256` check, and an immediate `200` so Meta does not retry.
-- **Dedupe** by message id: Meta retries deliveries, the customer gets one answer.
+- **Dedupe** by message id: Meta retries deliveries, the customer gets one answer. With `REDIS_URL` set, the check is atomic and shared across replicas and restarts.
 - **Debounce (3.5 s)**: "hi" + "I need" + "a cleaning" sent as three messages become one turn and one reply.
 - **Business knowledge from config**: services, prices, hours and FAQ live in [`config/business.example.json`](config/business.example.json).
 - **Structured model output**: the LLM returns a zod-validated object (`reply`, `intent`, extracted lead data, `wantsHuman`), not free text.
@@ -146,7 +146,7 @@ Enabled only when `ADMIN_TOKEN` is set (send it as `Authorization: Bearer <token
 
 ## Limitations
 
-- Dedupe and debounce live in process memory: run **one instance**, or move dedupe to Redis (`SET NX EX`) and route each user to the same instance before scaling out.
+- Debounce lives in process memory: run **one instance**, or route each user to the same instance before scaling out. Dedupe is shared when Redis is configured. If the dedupe check itself errors, the message is processed rather than dropped.
 - Text only. Audio, images and documents are acknowledged but not processed (no transcription or vision yet).
 - No real booking: the bot collects the data and emits `lead.qualified`; connecting a calendar is up to you.
 - Replies are only possible inside WhatsApp's 24-hour customer service window. Outbound templates are not implemented.

@@ -2,7 +2,7 @@ import express, { type Request, type Response } from "express";
 import type { Logger } from "pino";
 import type { ConversationService } from "./core/conversation.js";
 import type { Debouncer } from "./core/debouncer.js";
-import type { MessageDeduper } from "./core/dedupe.js";
+import type { Deduper } from "./core/dedupe.js";
 import type { ConversationStore } from "./store/types.js";
 import { extractMessages, isValidSignature, verifySubscription } from "./whatsapp/webhook.js";
 
@@ -10,7 +10,7 @@ export interface AppDeps {
   verifyToken: string;
   appSecret?: string;
   adminToken?: string;
-  deduper: MessageDeduper;
+  deduper: Deduper;
   debouncer: Debouncer<string>;
   conversations: ConversationService;
   store: ConversationStore;
@@ -42,6 +42,17 @@ export function createApp(deps: AppDeps) {
     res.status(ok ? 200 : 503).json({ status: ok ? "ok" : "degraded", checks, uptime: Math.round(process.uptime()) });
   });
 
+  // The delivery is already acknowledged when we dedupe, so Meta will not send it again:
+  // if the shared store is down, a possible double answer beats losing the message.
+  const isFirstSeen = async (id: string): Promise<boolean> => {
+    try {
+      return await deps.deduper.isFirstSeen(id);
+    } catch (err) {
+      deps.logger.error({ err, messageId: id }, "Dedupe check failed: processing the message anyway");
+      return true;
+    }
+  };
+
   // Meta calls this once when you register the webhook URL.
   app.get("/webhook", (req, res) => {
     const challenge = verifySubscription(req.query, deps.verifyToken);
@@ -52,7 +63,7 @@ export function createApp(deps: AppDeps) {
     res.status(200).type("text/plain").send(challenge);
   });
 
-  app.post("/webhook", (req: RawBodyRequest, res: Response) => {
+  app.post("/webhook", async (req: RawBodyRequest, res: Response) => {
     if (deps.appSecret) {
       const signature = req.header("x-hub-signature-256");
       if (!req.rawBody || !isValidSignature(req.rawBody, signature, deps.appSecret)) {
@@ -65,7 +76,7 @@ export function createApp(deps: AppDeps) {
     res.sendStatus(200);
 
     for (const message of extractMessages(req.body)) {
-      if (!deps.deduper.isFirstSeen(message.id)) continue;
+      if (!(await isFirstSeen(message.id))) continue;
       deps.debouncer.push(message.from, message.text);
     }
   });
